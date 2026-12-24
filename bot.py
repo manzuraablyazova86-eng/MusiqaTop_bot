@@ -383,9 +383,15 @@ def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") 
             return _run_yt_dlp_mp3(url, out_dir, cookie_path)
         except Exception:
             clean_q = re.sub(r"[\(\[].*?[\)\]]", " ", fallback_query)
+            clean_q = re.sub(r"[^\w\s-]+", " ", clean_q)
             clean_q = _clean_text(clean_q)
             if not clean_q:
                 raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
+
+            queries = [clean_q]
+            short_q = " ".join(clean_q.split()[:2])
+            if short_q and short_q.lower() != clean_q.lower():
+                queries.append(short_q)
 
             sc_opts = {
                 "quiet": True,
@@ -394,28 +400,30 @@ def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") 
                 "extract_flat": "in_playlist",
                 "skip_download": True,
             }
-            entries: list[dict] = []
-            try:
-                with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                    info = ydl.extract_info(f"scsearch5:{clean_q}", download=False)
-                    raw_entries = info.get("entries") if isinstance(info, dict) else None
-                    if raw_entries:
-                        entries = [
-                            e
-                            for e in raw_entries
-                            if e and (e.get("webpage_url") or e.get("url"))
-                        ]
-            except Exception:
-                entries = []
 
-            for item in entries:
-                sc_url = item.get("webpage_url") or item.get("url")
-                if not sc_url:
-                    continue
+            for q in queries:
+                entries: list[dict] = []
                 try:
-                    return _run_yt_dlp_mp3(sc_url, out_dir, None)
+                    with yt_dlp.YoutubeDL(sc_opts) as ydl:
+                        info = ydl.extract_info(f"scsearch5:{q}", download=False)
+                        raw_entries = info.get("entries") if isinstance(info, dict) else None
+                        if raw_entries:
+                            entries = [
+                                e
+                                for e in raw_entries
+                                if e and (e.get("webpage_url") or e.get("url"))
+                            ]
                 except Exception:
-                    continue
+                    entries = []
+
+                for item in entries:
+                    sc_url = item.get("webpage_url") or item.get("url")
+                    if not sc_url:
+                        continue
+                    try:
+                        return _run_yt_dlp_mp3(sc_url, out_dir, None)
+                    except Exception:
+                        continue
 
             raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
     finally:
