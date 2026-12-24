@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import hashlib
 import html
 import json
@@ -19,6 +19,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
+from aiohttp import web
 from shazamio import Shazam
 import yt_dlp
 
@@ -739,24 +740,41 @@ async def cb_pick_variant(callback: CallbackQuery) -> None:
         await status.edit_text(UI.error(exc), parse_mode="HTML")
 
 
+async def start_health_server() -> web.AppRunner:
+    app = web.Application()
+    app.router.add_get("/", lambda request: web.Response(text="OK"))
+    app.router.add_get("/health", lambda request: web.Response(text="OK"))
+    port = int(os.getenv("PORT", "10000"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    return runner
+
+
 async def main() -> None:
     global BOT_USERNAME
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN muhit o‘zgaruvchisi topilmadi.")
+    runner = await start_health_server()
     bot = Bot(token=TOKEN)
-    me = await bot.get_me()
-    BOT_USERNAME = (me.username or "").strip()
-    await bot.set_my_commands(
-        [
-            BotCommand(command="start", description="Botni boshlash"),
-            BotCommand(command="top", description="TOP Popular Songs"),
-            BotCommand(command="new", description="NEW Popular Songs"),
-            BotCommand(command="search", description="Qo‘shiq qidirish"),
-            BotCommand(command="settings", description="Sozlamalar"),
-        ]
-    )
-    await dp.start_polling(bot)
+    try:
+        me = await bot.get_me()
+        BOT_USERNAME = (me.username or "").strip()
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Botni boshlash"),
+                BotCommand(command="top", description="TOP Popular Songs"),
+                BotCommand(command="new", description="NEW Popular Songs"),
+                BotCommand(command="search", description="Qo‘shiq qidirish"),
+                BotCommand(command="settings", description="Sozlamalar"),
+            ]
+        )
+        await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
+        await runner.cleanup()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())[cite: 10]
+    asyncio.run(main())
