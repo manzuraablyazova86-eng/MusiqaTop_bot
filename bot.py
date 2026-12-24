@@ -299,11 +299,31 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
         if cookie_path:
             ydl_opts["cookiefile"] = str(cookie_path)
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-            entries = info.get("entries") if isinstance(info, dict) else None
-            if not entries:
-                return []
+        entries = None
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+                entries = info.get("entries") if isinstance(info, dict) else None
+        except Exception:
+            entries = None
+
+        if not entries:
+            try:
+                sc_opts = {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                    "extract_flat": "in_playlist",
+                    "skip_download": True,
+                }
+                with yt_dlp.YoutubeDL(sc_opts) as ydl:
+                    info = ydl.extract_info(f"scsearch{limit}:{query}", download=False)
+                    entries = info.get("entries") if isinstance(info, dict) else None
+            except Exception:
+                entries = None
+
+        if not entries:
+            return []
 
     results: list[dict] = []
     for idx, item in enumerate(entries, start=1):
@@ -325,17 +345,16 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
     return results
 
 
-def _download_audio_from_url(url: str, out_dir: Path) -> Path:
+def _run_yt_dlp_mp3(source: str, out_dir: Path, cookie_path: Path | None) -> Path:
     out_tmpl = str(out_dir / "clip.%(ext)s")
-    cookie_path = _prepare_cookiefile(out_dir)
-
-    base_opts = {
+    ydl_opts = {
+        "format": "bestaudio/bestvideo[ext=mp4]/best",
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "retries": 3,
-        "fragment_retries": 3,
+        "retries": 2,
+        "fragment_retries": 2,
         "concurrent_fragment_downloads": 4,
         "postprocessors": [
             {
@@ -345,42 +364,35 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
             }
         ],
     }
+    if cookie_path and ("youtube.com" in source or "youtu.be" in source):
+        ydl_opts["cookiefile"] = str(cookie_path)
 
-    attempts: list[dict] = []
-    if cookie_path:
-        attempts.append({**base_opts, "cookiefile": str(cookie_path)})
-        attempts.append(
-            {
-                **base_opts,
-                "cookiefile": str(cookie_path),
-                "extractor_args": {"youtube": {"player_client": ["web_safari", "web"]}},
-            }
-        )
-    attempts.append({**base_opts, "format": "bestaudio/bestvideo[ext=mp4]/best"})
-    attempts.append({**base_opts, "format": "best"})
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        ydl.extract_info(source, download=True)
 
-    last_exc: Exception | None = None
+    mp3_path = out_dir / "clip.mp3"
+    if not mp3_path.exists():
+        raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
+    return mp3_path
+
+
+def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") -> Path:
+    cookie_path = _prepare_cookiefile(out_dir)
     try:
-        for opts in attempts:
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    ydl.extract_info(url, download=True)
-                mp3_path = out_dir / "clip.mp3"
-                if mp3_path.exists():
-                    return mp3_path
-            except Exception as exc:
-                last_exc = exc
-                continue
+        try:
+            return _run_yt_dlp_mp3(url, out_dir, cookie_path)
+        except Exception:
+            clean_q = re.sub(r"[\(\[].*?[\)\]]", " ", fallback_query)
+            clean_q = _clean_text(clean_q)
+            if not clean_q:
+                raise
+            return _run_yt_dlp_mp3(f"scsearch1:{clean_q}", out_dir, None)
     finally:
         if cookie_path and cookie_path.parent == out_dir and cookie_path.exists():
             try:
                 cookie_path.unlink()
             except OSError:
                 pass
-
-    if last_exc:
-        raise last_exc
-    raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
 
 
 def _shrink_mp3_if_needed(mp3_path: Path, max_bytes: int = MAX_FILE_BYTES) -> Path:
@@ -663,7 +675,7 @@ async def handle_text(message: Message) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         try:
-            clip_mp3 = await asyncio.to_thread(_download_audio_from_url, url, tmp_dir)
+            clip_mp3 = await asyncio.to_thread(_download_audio_from_url, url, tmp_dir, text)
             await _process_audio_file(message, clip_mp3, status)
         except Exception as exc:
             await status.edit_text(UI.error(exc), parse_mode="HTML")
@@ -757,7 +769,12 @@ async def cb_pick_variant(callback: CallbackQuery) -> None:
             return
 
         with tempfile.TemporaryDirectory() as tmp:
-            mp3_path = await asyncio.to_thread(_download_audio_from_url, chosen["url"], Path(tmp))
+            mp3_path = await asyncio.to_thread(
+                _download_audio_from_url,
+                chosen["url"],
+                Path(tmp),
+                chosen["title"],
+            )
             if mp3_path.stat().st_size > MAX_FILE_BYTES:
                 mp3_path = await asyncio.to_thread(_shrink_mp3_if_needed, mp3_path)
             saved_path = CACHE_DIR / f"{cache_key}.mp3"
