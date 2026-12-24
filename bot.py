@@ -329,8 +329,7 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
     out_tmpl = str(out_dir / "clip.%(ext)s")
     cookie_path = _prepare_cookiefile(out_dir)
 
-    ydl_opts = {
-        "format": "bestaudio/bestvideo[ext=mp4]/best",
+    base_opts = {
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
@@ -346,12 +345,32 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
             }
         ],
     }
-    if cookie_path:
-        ydl_opts["cookiefile"] = str(cookie_path)
 
+    attempts: list[dict] = []
+    if cookie_path:
+        attempts.append({**base_opts, "cookiefile": str(cookie_path)})
+        attempts.append(
+            {
+                **base_opts,
+                "cookiefile": str(cookie_path),
+                "extractor_args": {"youtube": {"player_client": ["web_safari", "web"]}},
+            }
+        )
+    attempts.append({**base_opts, "format": "bestaudio/bestvideo[ext=mp4]/best"})
+    attempts.append({**base_opts, "format": "best"})
+
+    last_exc: Exception | None = None
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.extract_info(url, download=True)
+        for opts in attempts:
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+                mp3_path = out_dir / "clip.mp3"
+                if mp3_path.exists():
+                    return mp3_path
+            except Exception as exc:
+                last_exc = exc
+                continue
     finally:
         if cookie_path and cookie_path.parent == out_dir and cookie_path.exists():
             try:
@@ -359,10 +378,9 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
             except OSError:
                 pass
 
-    mp3_path = out_dir / "clip.mp3"
-    if not mp3_path.exists():
-        raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
-    return mp3_path
+    if last_exc:
+        raise last_exc
+    raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
 
 
 def _shrink_mp3_if_needed(mp3_path: Path, max_bytes: int = MAX_FILE_BYTES) -> Path:
