@@ -24,6 +24,8 @@ from shazamio import Shazam
 import yt_dlp
 
 TOKEN = os.getenv("BOT_TOKEN")
+YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
+YT_COOKIES_PATH = os.getenv("YT_COOKIES_PATH", "").strip()
 URL_RE = re.compile(r"https?://\S+")
 
 # Majburiy obuna kanallari (6032988044 avtomatik -1006032988044 ga o'tkaziladi)
@@ -269,19 +271,39 @@ def _fmt_mb(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MB"
 
 
+def _prepare_cookiefile(out_dir: Path) -> Path | None:
+    if YT_COOKIES:
+        cookie_path = out_dir / "yt_cookies.txt"
+        content = YT_COOKIES
+        if not content.lstrip().startswith("# Netscape HTTP Cookie File"):
+            content = "# Netscape HTTP Cookie File\n\n" + content
+        cookie_path.write_text(content + "\n", encoding="utf-8")
+        return cookie_path
+    if YT_COOKIES_PATH:
+        p = Path(YT_COOKIES_PATH)
+        if p.exists():
+            return p
+    return None
+
+
 def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "extract_flat": "in_playlist",
-        "skip_download": True,
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-        entries = info.get("entries") if isinstance(info, dict) else None
-        if not entries:
-            return []
+    with tempfile.TemporaryDirectory() as tmp:
+        cookie_path = _prepare_cookiefile(Path(tmp))
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+        }
+        if cookie_path:
+            ydl_opts["cookiefile"] = str(cookie_path)
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+            entries = info.get("entries") if isinstance(info, dict) else None
+            if not entries:
+                return []
 
     results: list[dict] = []
     for idx, item in enumerate(entries, start=1):
@@ -305,6 +327,8 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
 
 def _download_audio_from_url(url: str, out_dir: Path) -> Path:
     out_tmpl = str(out_dir / "clip.%(ext)s")
+    cookie_path = _prepare_cookiefile(out_dir)
+
     ydl_opts = {
         "format": "bestaudio/best",
         "outtmpl": out_tmpl,
@@ -314,6 +338,11 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
         "retries": 3,
         "fragment_retries": 3,
         "concurrent_fragment_downloads": 4,
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android", "web_safari", "web"],
+            }
+        },
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -322,8 +351,18 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
             }
         ],
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.extract_info(url, download=True)
+    if cookie_path:
+        ydl_opts["cookiefile"] = str(cookie_path)
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.extract_info(url, download=True)
+    finally:
+        if cookie_path and cookie_path.parent == out_dir and cookie_path.exists():
+            try:
+                cookie_path.unlink()
+            except OSError:
+                pass
 
     mp3_path = out_dir / "clip.mp3"
     if not mp3_path.exists():
