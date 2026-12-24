@@ -330,7 +330,7 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
     cookie_path = _prepare_cookiefile(out_dir)
 
     ydl_opts = {
-        "format": "bestaudio/best",
+        "format": "bestaudio/bestvideo[ext=mp4]/best",
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
@@ -338,11 +338,6 @@ def _download_audio_from_url(url: str, out_dir: Path) -> Path:
         "retries": 3,
         "fragment_retries": 3,
         "concurrent_fragment_downloads": 4,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web_safari", "web"],
-            }
-        },
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
