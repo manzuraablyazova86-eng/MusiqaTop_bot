@@ -53,8 +53,6 @@ shazam = Shazam()
 CACHE_LOCK = asyncio.Lock()
 
 SEARCH_RESULTS: dict[str, dict] = {}
-FAILED_URL_CACHE: dict[str, float] = {}
-FAILED_TTL_SEC = 900
 BOT_USERNAME: str = ""
 
 
@@ -297,37 +295,16 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
             "noplaylist": True,
             "extract_flat": "in_playlist",
             "skip_download": True,
-            "socket_timeout": 12,
+            "socket_timeout": 15,
         }
         if cookie_path:
             ydl_opts["cookiefile"] = str(cookie_path)
 
-        entries = None
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-                entries = info.get("entries") if isinstance(info, dict) else None
-        except Exception:
-            entries = None
-
-        if not entries:
-            try:
-                sc_opts = {
-                    "quiet": True,
-                    "no_warnings": True,
-                    "noplaylist": True,
-                    "extract_flat": "in_playlist",
-                    "skip_download": True,
-                    "socket_timeout": 12,
-                }
-                with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                    info = ydl.extract_info(f"scsearch{limit}:{query}", download=False)
-                    entries = info.get("entries") if isinstance(info, dict) else None
-            except Exception:
-                entries = None
-
-        if not entries:
-            return []
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+            entries = info.get("entries") if isinstance(info, dict) else None
+            if not entries:
+                return []
 
     results: list[dict] = []
     for idx, item in enumerate(entries, start=1):
@@ -349,18 +326,19 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
     return results
 
 
-def _run_yt_dlp_mp3(source: str, out_dir: Path, cookie_path: Path | None) -> Path:
+def _download_audio_from_url(url: str, out_dir: Path) -> Path:
     out_tmpl = str(out_dir / "clip.%(ext)s")
-    ydl_opts = {
-        "format": "bestaudio/bestvideo[ext=mp4]/best",
+    cookie_path = _prepare_cookiefile(out_dir)
+
+    base_opts = {
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 15,
-        "retries": 1,
-        "fragment_retries": 1,
-        "concurrent_fragment_downloads": 2,
+        "socket_timeout": 20,
+        "retries": 2,
+        "fragment_retries": 2,
+        "concurrent_fragment_downloads": 3,
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -369,82 +347,48 @@ def _run_yt_dlp_mp3(source: str, out_dir: Path, cookie_path: Path | None) -> Pat
             }
         ],
     }
-    if cookie_path and ("youtube.com" in source or "youtu.be" in source):
-        ydl_opts["cookiefile"] = str(cookie_path)
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.extract_info(source, download=True)
-
-    mp3_path = out_dir / "clip.mp3"
-    if not mp3_path.exists():
-        raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
-    return mp3_path
-
-
-def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") -> Path:
-    now = time.time()
-    failed_at = FAILED_URL_CACHE.get(url)
-    if failed_at and now - failed_at < FAILED_TTL_SEC:
-        raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
-
-    cookie_path = _prepare_cookiefile(out_dir)
-    try:
-        try:
-            return _run_yt_dlp_mp3(url, out_dir, cookie_path)
-        except Exception:
-            clean_q = re.sub(r"[\(\[].*?[\)\]]", " ", fallback_query)
-            clean_q = re.sub(r"[^\w\s-]+", " ", clean_q)
-            clean_q = _clean_text(clean_q)
-            if not clean_q:
-                FAILED_URL_CACHE[url] = now
-                raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
-
-            queries = [clean_q]
-            short_q = " ".join(clean_q.split()[:2])
-            if short_q and short_q.lower() != clean_q.lower():
-                queries.append(short_q)
-
-            sc_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "noplaylist": True,
-                "extract_flat": "in_playlist",
-                "skip_download": True,
-                "socket_timeout": 12,
+    attempts: list[dict] = []
+    if cookie_path:
+        attempts.append({**base_opts, "cookiefile": str(cookie_path), "format": "bestaudio/best"})
+        attempts.append(
+            {
+                **base_opts,
+                "cookiefile": str(cookie_path),
+                "format": "bestaudio/best",
+                "extractor_args": {"youtube": {"player_client": ["web_safari", "web"]}},
             }
+        )
+    attempts.append(
+        {
+            **base_opts,
+            "format": "bestaudio/best",
+            "extractor_args": {"youtube": {"player_client": ["android_vr", "web"]}},
+        }
+    )
 
-            for q in queries:
-                entries: list[dict] = []
-                try:
-                    with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                        info = ydl.extract_info(f"scsearch2:{q}", download=False)
-                        raw_entries = info.get("entries") if isinstance(info, dict) else None
-                        if raw_entries:
-                            entries = [
-                                e
-                                for e in raw_entries
-                                if e and (e.get("webpage_url") or e.get("url"))
-                            ]
-                except Exception:
-                    entries = []
-
-                for item in entries:
-                    sc_url = item.get("webpage_url") or item.get("url")
-                    if not sc_url:
-                        continue
-                    try:
-                        return _run_yt_dlp_mp3(sc_url, out_dir, None)
-                    except Exception:
-                        continue
-
-            FAILED_URL_CACHE[url] = now
-            raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
+    last_exc: Exception | None = None
+    try:
+        for opts in attempts:
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+                mp3_path = out_dir / "clip.mp3"
+                if mp3_path.exists():
+                    return mp3_path
+            except Exception as exc:
+                last_exc = exc
+                continue
     finally:
         if cookie_path and cookie_path.parent == out_dir and cookie_path.exists():
             try:
                 cookie_path.unlink()
             except OSError:
                 pass
+
+    if last_exc:
+        raise last_exc
+    raise FileNotFoundError("Audio fayl ajratib bo‘lmadi.")
 
 
 def _shrink_mp3_if_needed(mp3_path: Path, max_bytes: int = MAX_FILE_BYTES) -> Path:
@@ -727,7 +671,7 @@ async def handle_text(message: Message) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         try:
-            clip_mp3 = await asyncio.to_thread(_download_audio_from_url, url, tmp_dir, text)
+            clip_mp3 = await asyncio.to_thread(_download_audio_from_url, url, tmp_dir)
             await _process_audio_file(message, clip_mp3, status)
         except Exception as exc:
             await status.edit_text(UI.error(exc), parse_mode="HTML")
@@ -821,12 +765,7 @@ async def cb_pick_variant(callback: CallbackQuery) -> None:
             return
 
         with tempfile.TemporaryDirectory() as tmp:
-            mp3_path = await asyncio.to_thread(
-                _download_audio_from_url,
-                chosen["url"],
-                Path(tmp),
-                chosen["title"],
-            )
+            mp3_path = await asyncio.to_thread(_download_audio_from_url, chosen["url"], Path(tmp))
             if mp3_path.stat().st_size > MAX_FILE_BYTES:
                 mp3_path = await asyncio.to_thread(_shrink_mp3_if_needed, mp3_path)
             saved_path = CACHE_DIR / f"{cache_key}.mp3"
