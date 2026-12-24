@@ -53,6 +53,8 @@ shazam = Shazam()
 CACHE_LOCK = asyncio.Lock()
 
 SEARCH_RESULTS: dict[str, dict] = {}
+FAILED_URL_CACHE: dict[str, float] = {}
+FAILED_TTL_SEC = 900
 BOT_USERNAME: str = ""
 
 
@@ -295,6 +297,7 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
             "noplaylist": True,
             "extract_flat": "in_playlist",
             "skip_download": True,
+            "socket_timeout": 12,
         }
         if cookie_path:
             ydl_opts["cookiefile"] = str(cookie_path)
@@ -315,6 +318,7 @@ def _search_youtube(query: str, limit: int = MAX_FETCH) -> list[dict]:
                     "noplaylist": True,
                     "extract_flat": "in_playlist",
                     "skip_download": True,
+                    "socket_timeout": 12,
                 }
                 with yt_dlp.YoutubeDL(sc_opts) as ydl:
                     info = ydl.extract_info(f"scsearch{limit}:{query}", download=False)
@@ -353,9 +357,10 @@ def _run_yt_dlp_mp3(source: str, out_dir: Path, cookie_path: Path | None) -> Pat
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "retries": 2,
-        "fragment_retries": 2,
-        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 15,
+        "retries": 1,
+        "fragment_retries": 1,
+        "concurrent_fragment_downloads": 2,
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -377,6 +382,11 @@ def _run_yt_dlp_mp3(source: str, out_dir: Path, cookie_path: Path | None) -> Pat
 
 
 def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") -> Path:
+    now = time.time()
+    failed_at = FAILED_URL_CACHE.get(url)
+    if failed_at and now - failed_at < FAILED_TTL_SEC:
+        raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
+
     cookie_path = _prepare_cookiefile(out_dir)
     try:
         try:
@@ -386,6 +396,7 @@ def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") 
             clean_q = re.sub(r"[^\w\s-]+", " ", clean_q)
             clean_q = _clean_text(clean_q)
             if not clean_q:
+                FAILED_URL_CACHE[url] = now
                 raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
 
             queries = [clean_q]
@@ -399,13 +410,14 @@ def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") 
                 "noplaylist": True,
                 "extract_flat": "in_playlist",
                 "skip_download": True,
+                "socket_timeout": 12,
             }
 
             for q in queries:
                 entries: list[dict] = []
                 try:
                     with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                        info = ydl.extract_info(f"scsearch5:{q}", download=False)
+                        info = ydl.extract_info(f"scsearch2:{q}", download=False)
                         raw_entries = info.get("entries") if isinstance(info, dict) else None
                         if raw_entries:
                             entries = [
@@ -425,6 +437,7 @@ def _download_audio_from_url(url: str, out_dir: Path, fallback_query: str = "") 
                     except Exception:
                         continue
 
+            FAILED_URL_CACHE[url] = now
             raise RuntimeError("Bu trek manbada himoyalangan, boshqa variantni tanlang.")
     finally:
         if cookie_path and cookie_path.parent == out_dir and cookie_path.exists():
